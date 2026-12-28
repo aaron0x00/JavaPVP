@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blockclash</title>
+<meta name="claude:search" content="A blocky first-person PvP game played in the browser with keyboard and mouse. Duel a bot in Sword mode with timed hits, combos and knockback, or in Crystal mode with obsidian, exploding crystals and totems.">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#141826;color:#fff;font:15px system-ui,sans-serif;user-select:none}
+canvas{display:block}
+.hud{position:fixed;pointer-events:none;text-shadow:1px 1px 2px #000}
+</style>
+</head>
+<body>
+<style>
+#cross{left:50%;top:50%;transform:translate(-50%,-50%);font:22px monospace}
+#charge{left:50%;top:calc(50% + 18px);width:40px;height:4px;margin-left:-20px;background:#0008}
+#charge i{display:block;height:100%;background:#fff}
+#top{top:12px;left:12px;right:12px;display:flex;justify-content:space-between;gap:16px;font-weight:700}
+.bar{width:min(240px,38vw);height:14px;background:#0008;border:2px solid #000}
+.bar i{display:block;height:100%;background:#e5484d}
+#slots{bottom:12px;left:50%;transform:translateX(-50%);display:flex;gap:6px}
+.s{min-width:76px;padding:8px;text-align:center;background:#0009;border:3px solid #555}
+.s.on{border-color:#fff}
+.s img{width:32px;height:32px;image-rendering:pixelated}
+#msg{left:0;right:0;top:22%;text-align:center;font-size:22px;font-weight:800}
+#flash{inset:0;background:#e5484d;opacity:0}
+#menu{position:fixed;inset:0;background:#0d101bdd;display:flex;align-items:center;justify-content:center;overflow:auto}
+#box{max-width:440px;padding:20px;text-align:center}
+#box h1{font:900 46px monospace;margin:0 0 6px;letter-spacing:2px;text-shadow:4px 4px 0 #7b4dff}
+button{font:700 16px system-ui;margin:4px;padding:12px 18px;background:#2b3252;color:#fff;border:3px solid #000;box-shadow:inset 0 3px #fff3;cursor:pointer}
+button.on{background:#7b4dff}
+#box p{line-height:1.6;color:#cdd3ee}
+</style>
+<div class="hud" id="flash"></div>
+<div class="hud" id="cross">+</div>
+<div class="hud" id="charge"><i></i></div>
+<div class="hud" id="top"><div>You <span id="pt"></span><div class="bar"><i id="ph"></i></div></div><div style="text-align:right">Bot <span id="bt"></span><div class="bar"><i id="bh"></i></div></div></div>
+<div class="hud" id="slots"></div>
+<div class="hud" id="msg"></div>
+<div id="menu"><div id="box">
+<h1>BLOCKCLASH</h1>
+<div id="result">Pick a mode and fight the bot.</div>
+<div><button data-mode="sword" class="on">Sword</button><button data-mode="crystal">Crystal</button></div>
+<div><button data-diff="0">Easy</button><button data-diff="1" class="on">Normal</button><button data-diff="2">Hard</button></div>
+<div><label>FOV <input type="range" id="fov" min="60" max="110" value="80"> <span id="fovv">80</span></label></div>
+<div><label>Sensitivity <input type="range" id="sens" min="0" max="200" value="100"> <span id="sensv">100%</span></label></div>
+<div><button id="play">Play</button><button id="resume" hidden>Resume</button></div>
+<p><b>WASD</b> move · <b>Space</b> jump · <b>Shift</b> or double-tap W to sprint<br>
+<b>Left click</b> hit · <b>Hold right click</b> (sword or axe) shield · <b>Esc</b> pause<br>
+Sprint hits knock back far. Let go of W and press it again to reset (W-tap). Hit while falling for a crit.<br>
+<b>2</b> in Sword mode is the axe, which disables the bot's shield.<br>
+Java-style cooldown: wait for the bar to fill. Both fighters wear diamond armor.<br>
+<b>Crystal mode:</b> <b>2</b> then right click the ground for obsidian, <b>3</b> then right click obsidian for a crystal, left click the crystal to blow it up. <b>4</b> + right click eats a golden apple (takes a moment).</p>
+</div></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x8ec5ff);
+scene.fog = new THREE.Fog(0x8ec5ff, 30, 60);
+const cam = new THREE.PerspectiveCamera(80, 1, .05, 100);
+cam.rotation.order = 'YXZ';
+scene.add(cam, new THREE.HemisphereLight(0xffffff, 0x445533, .9));
+const sun = new THREE.DirectionalLight(0xffffff, .5);
+sun.position.set(5, 10, 3);
+scene.add(sun);
+function resize(){renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth/innerHeight; cam.updateProjectionMatrix();}
+addEventListener('resize', resize); resize();
+function setFov(v){v=Math.max(60,Math.min(110,+v||80)); cam.fov=v; cam.updateProjectionMatrix(); $('fov').value=v; $('fovv').textContent=v; try{localStorage.setItem('fov',v);}catch(e){}}
+$('fov').oninput=e=>setFov(e.target.value);
+let savedFov=80; try{savedFov=localStorage.getItem('fov')||80;}catch(e){}
+setFov(savedFov);
+let turn=0; // radians per mouse count, same formula as Java Edition
+function setSens(v){v=v===null||isNaN(v)?100:+v; const f=v/200*.6+.2; turn=f*f*f*8*.15*Math.PI/180; $('sens').value=v; $('sensv').textContent=v+'%'; try{localStorage.setItem('sens',v);}catch(e){}}
+$('sens').oninput=e=>setSens(e.target.value);
+let savedSens=null; try{savedSens=localStorage.getItem('sens');}catch(e){}
+setSens(savedSens);
+
+// Our own 16x16 pixel art, drawn in code
+function paint(fn){
+  const c=document.createElement('canvas'); c.width=c.height=16;
+  const g=c.getContext('2d');
+  let seed=7; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+  fn((x,y,col)=>{g.fillStyle=col; g.fillRect(x,y,1,1);}, rnd);
+  return c;
+}
+const noise = cols => paint((px,rnd)=>{for(let x=0;x<16;x++)for(let y=0;y<16;y++)px(x,y,cols[rnd()*cols.length|0]);});
+const ART = {
+  grass: noise(['#6aa84a','#5e9a41','#74b352','#67a347','#548c3a']),
+  brick: paint((px,rnd)=>{for(let x=0;x<16;x++)for(let y=0;y<16;y++){const gap=y%8===7||(x+(y<8?0:8))%16===15; px(x,y,gap?'#4b4e55':['#85888f','#7c8087','#8e9198'][rnd()*3|0]);}}),
+  obsidian: noise(['#15101f','#1d142d','#100c18','#2b1b45','#15101f','#3d2663']),
+  skin: noise(['#d9a57c','#d29d74','#dfad85']),
+  armor: noise(['#4fd6d0','#43c4bf','#66e3dd','#38aca8']),
+  legs: noise(['#2f9a9c','#278689','#37a8aa']),
+  sword: paint(px=>{for(let i=0;i<10;i++){px(5+i,10-i,'#7ff5ee'); px(4+i,10-i,'#2bb9b3'); px(5+i,11-i,'#1c7d7a');}
+    for(let i=0;i<5;i++) px(2+i,7+i,'#145a58'); for(let i=0;i<4;i++) px(4-i,11+i,'#6b4a2a'); px(1,15,'#145a58'); px(0,14,'#145a58');}),
+  axe: paint(px=>{for(let i=0;i<12;i++){px(2+i,14-i,'#6b4a2a'); px(3+i,14-i,'#4a321c');}
+    for(let x=7;x<13;x++)for(let y=1;y<8;y++) if(x+y<17&&!(x>10&&y>5)) px(x,y,x<9?'#7ff5ee':'#2bb9b3');}),
+  crystal: paint(px=>{for(let y=1;y<15;y++){const w=y<8?y:15-y; for(let x=8-w;x<8+w;x++) px(x,y,Math.abs(x-8)+Math.abs(y-8)<3?'#fff':(x<8?'#ff8fe0':'#c94fb4'));}}),
+  apple: paint(px=>{for(let x=0;x<16;x++)for(let y=0;y<16;y++)if(Math.hypot(x-7.5,(y-9)*1.1)<6) px(x,y,x<6&&y<8?'#fff3a0':x>10?'#c99a18':'#f5cc2f'); px(8,2,'#6b4a2a');px(8,3,'#6b4a2a');px(9,2,'#5e9a41');px(10,2,'#5e9a41');})
+};
+const TEX = {};
+for(const k in ART){const t=new THREE.CanvasTexture(ART[k]); t.magFilter=t.minFilter=THREE.NearestFilter; TEX[k]=t;}
+const mat = c => new THREE.MeshLambertMaterial(typeof c==='string'?{map:TEX[c]}:{color:c});
+const cube = (w,h,d,c,x=0,y=0,z=0) => {const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat(c)); m.position.set(x,y,z); return m;};
+const HALF = 14;
+for(let x=-HALF;x<HALF;x++) for(let z=-HALF;z<HALF;z++)
+  scene.add(cube(1,1,1,'grass', x+.5,-.5,z+.5));
+for(let i=-HALF;i<HALF;i++) for(const [x,z] of [[i+.5,-HALF-.5],[i+.5,HALF+.5],[-HALF-.5,i+.5],[HALF+.5,i+.5]])
+  for(let y=0;y<2;y++) scene.add(cube(1,1,1,'brick', x,y+.5,z));
+
+const botMesh = new THREE.Group();
+// Our own player skin: 8x8x8 head, 8x12x4 body, 4x12x4 limbs (1 pixel = P blocks)
+const P = 1.8/32;
+function skin(w,h,fn){
+  const c=document.createElement('canvas'); c.width=w; c.height=h;
+  const g=c.getContext('2d');
+  for(let x=0;x<w;x++) for(let y=0;y<h;y++){g.fillStyle=fn(x,y); g.fillRect(x,y,1,1);
+    g.fillStyle=`rgba(0,0,0,${((x*7+y*13)%5)*.025})`; g.fillRect(x,y,1,1);}
+  const t=new THREE.CanvasTexture(c); t.magFilter=t.minFilter=THREE.NearestFilter;
+  return new THREE.MeshLambertMaterial({map:t});
+}
+// fn(face,x,y); faces: 0,1 sides, 2 top, 3 bottom, 4 back, 5 front
+function part(w,h,d,fn){
+  const size=[[d,h],[d,h],[w,d],[w,d],[w,h],[w,h]];
+  return new THREE.Mesh(new THREE.BoxGeometry(w*P,h*P,d*P), size.map(([a,b],i)=>skin(a,b,(x,y)=>fn(i,x,y))));
+}
+const SKIN='#c98e66', HAIR='#c2410c', ARMOR='#4fd6d0', TRIM='#2b9e9a';
+const head=part(8,8,8,(f,x,y)=>{
+  if(f===2 || f===4) return HAIR;
+  if(f===3) return SKIN;
+  if(f!==5) return y<3 || (y<6 && (f===0?x>4:x<3)) ? HAIR : SKIN;
+  if(y<2 || (y===2 && (x<2||x>5))) return HAIR;
+  if(y===4){ if(x===1||x===6) return '#fff'; if(x===2||x===5) return '#1f7a3a'; }
+  if(y===6 && x>2 && x<5) return '#8a4b3a';
+  return SKIN;
+});
+const body=part(8,12,4,(f,x,y)=> y>9?'#3b2f63' : (f===5&&y<2&&x>2&&x<5)?SKIN : (x===0||x===7||y===9)?TRIM:ARMOR);
+const limb=(fn,x,top)=>{ // pivots at shoulder or hip so it can swing
+  const g=new THREE.Group(), m=part(4,12,4,fn); m.position.y=-6*P; g.add(m); g.position.set(x*P,top*P,0); botMesh.add(g); return g;
+};
+const armFn=(f,x,y)=> y<4?ARMOR : y<5?TRIM : SKIN;
+const legFn=(f,x,y)=> y>8?ARMOR : y===8?TRIM : '#3b2f63';
+const armL=limb(armFn,-6,24), armR=limb(armFn,6,24), legL=limb(legFn,-2,12), legR=limb(legFn,2,12);
+head.position.y=28*P; body.position.y=18*P; botMesh.add(head,body);
+let walk=0, botSwing=0;
+function flat(name,size){
+  const m=new THREE.Mesh(new THREE.PlaneGeometry(size,size), new THREE.MeshBasicMaterial({map:TEX[name],transparent:true,alphaTest:.5,side:THREE.DoubleSide}));
+  return m;
+}
+const botSword=flat('sword',.8); botSword.position.set(0,-11*P,-.3); botSword.rotation.y=Math.PI/2; armR.add(botSword);
+scene.add(botMesh);
+
+const sword = new THREE.Group();
+const held = flat('sword',.45); held.rotation.y=-1.1; sword.add(held);
+cam.add(sword);
+const makeShield=()=>{const g=new THREE.Group(); g.add(cube(.6,.9,.07,0x8a6236), cube(.68,.98,.04,0x9aa0a8,0,0,.02), cube(.14,.14,.12,0x9aa0a8)); return g;};
+const myShield=makeShield(); myShield.scale.setScalar(.55); myShield.visible=false; cam.add(myShield);
+const botShield=makeShield(); botShield.position.set(-.2,1,-.45); botShield.visible=false; botMesh.add(botShield);
+let blocking=0; // seconds the block button has been held
+const item = () => (mode==='sword'?['sword','axe']:['sword','obsidian','crystal','apple'])[slot-1];
+const shieldUp = () => blocking>.25 && you.stun<=0;
+const facing = src => -Math.sin(you.yaw)*(src.x-you.p.x) - Math.cos(you.yaw)*(src.z-you.p.z) > 0;
+
+let mode='sword', diff=1, running=false, locked=false, slot=1, swing=0, charge=1;
+let you, bot, blocks=new Map(), crystals=[], parts=[];
+const keys = {};
+const fighter = (x,z) => ({p:new THREE.Vector3(x,0,z), v:new THREE.Vector3(), kb:new THREE.Vector3(), ground:true, hp:20, abs:0, regen:0, eat:0, totems:0, apples:5, hurt:0, stun:0, block:0});
+
+function reset(){
+  blocks.forEach(m=>scene.remove(m)); blocks.clear();
+  crystals.forEach(c=>scene.remove(c.m)); crystals=[];
+  you = fighter(0,6); bot = fighter(0,-6);
+  Object.assign(you,{yaw:0,pitch:0,sprint:false,fresh:true});
+  Object.assign(bot,{cool:1, cTimer:3, strafe:1, st:0});
+  if(mode==='crystal') you.totems = bot.totems = 3;
+  slot=1; charge=1; blocking=0; keys.block=false; drawSlots(); $('msg').textContent='';
+}
+function drawSlots(){
+  const list = mode==='sword'?['sword','axe']:['sword','obsidian','crystal','apple'];
+  $('slots').innerHTML = list.map((k,i)=>`<div class="s${slot===i+1?' on':''}">${i+1} <img src="${ART[k].toDataURL()}" alt=""><br>${k==='apple'?'Apple ×'+you.apples:k[0].toUpperCase()+k.slice(1)}</div>`).join('');
+  held.material.map = TEX[item()];
+}
+
+const key = (x,y,z) => x+','+y+','+z;
+function solid(p){
+  for(let x=Math.floor(p.x-.3);x<=Math.floor(p.x+.3);x++)
+  for(let y=Math.floor(p.y);y<=Math.floor(p.y+1.79);y++)
+  for(let z=Math.floor(p.z-.3);z<=Math.floor(p.z+.3);z++)
+    if(blocks.has(key(x,y,z))) return true;
+  return Math.abs(p.x)>HALF-.3 || Math.abs(p.z)>HALF-.3;
+}
+function physics(f,dt){
+  f.v.y -= 32*dt;
+  let blocked=false;
+  for(const a of ['x','z','y']){
+    const old=f.p[a];
+    f.p[a] += (f.v[a] + f.kb[a])*dt;
+    if(a==='y'){
+      f.ground=false;
+      if(f.p.y<=0){f.p.y=0; f.v.y=0; f.ground=true;}
+      else if(solid(f.p)){
+        if(f.v.y<0){f.p.y=Math.ceil(f.p.y-.001); if(solid(f.p)) f.p.y=old; f.ground=true;} else f.p.y=old;
+        f.v.y=0;
+      }
+    } else if(solid(f.p)){f.p[a]=old; f.kb[a]=0; blocked=true;}
+  }
+  f.kb.multiplyScalar(Math.pow(f.ground?.002:.08, dt));
+  f.hurt=Math.max(0,f.hurt-dt);
+  return blocked;
+}
+
+function damage(f,n){
+  if(!running) return;
+  const soak=Math.min(f.abs,n); f.abs-=soak; f.hp -= n-soak; f.hurt=.5;
+  if(f===you) $('flash').style.opacity=.4;
+  if(f.hp>0) return;
+  if(f.totems>0){f.totems--; f.hp=1; f.abs=4; f.regen=20; say(f===you?'Your totem popped!':'Bot totem popped!'); return;}
+  f.hp=0; end(f===bot);
+}
+function knock(from,to,power){
+  const d=to.p.clone().sub(from.p); d.y=0; d.normalize();
+  to.kb.copy(d.multiplyScalar(power)); to.v.y=Math.max(to.v.y, 5);
+}
+let msgT=0;
+function say(t){$('msg').textContent=t; msgT=1.2;}
+
+const ray = new THREE.Raycaster();
+function aim(){
+  cam.position.set(you.p.x, you.p.y+1.62, you.p.z);
+  cam.rotation.set(you.pitch, you.yaw, 0);
+  cam.updateMatrixWorld();
+  ray.setFromCamera({x:0,y:0}, cam);
+  return ray;
+}
+function lookingAt(){
+  aim();
+  let best={d:4.51};
+  const hit = ray.intersectObjects([...blocks.values()])[0];
+  if(hit && hit.distance<best.d) best={d:hit.distance, block:hit.object, n:hit.face.normal, pt:hit.point};
+  const g = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),0), new THREE.Vector3());
+  if(g){const d=g.distanceTo(cam.position); if(d<best.d) best={d, ground:true, pt:g};}
+  for(const c of crystals){
+    const p = ray.ray.intersectBox(new THREE.Box3().setFromObject(c.m).expandByScalar(.1), new THREE.Vector3());
+    if(p){const d=p.distanceTo(cam.position); if(d<=3 && d<best.d) best={d, crystal:c};}
+  }
+  const s=bot.p, p=ray.ray.intersectBox(new THREE.Box3(new THREE.Vector3(s.x-.4,s.y,s.z-.4), new THREE.Vector3(s.x+.4,s.y+1.9,s.z+.4)), new THREE.Vector3());
+  if(p){const d=p.distanceTo(cam.position); if(d<=3 && d<best.d) best={d, bot:true};}
+  return best;
+}
+
+function attack(){
+  swing=.25;
+  if(shieldUp()) return;
+  const t=lookingAt(), power=charge, axe=item()==='axe';
+  charge=0;
+  if(t.crystal) return explode(t.crystal);
+  if(!t.bot || bot.hurt>0) return;
+  const ready = power>.848;
+  const crit = ready && !you.ground && you.v.y<0 && !you.sprint;
+  if(bot.block>0){
+    if(axe){bot.block=0; bot.stun=5; say('Shield disabled!');} else say('Blocked!');
+    return;
+  }
+  // diamond sword (7) and axe (9) against full diamond armor
+  const dmg = (item()==='sword'?1.9:axe?2.6:.25) * (.2+.8*power*power) * (crit?1.5:1);
+  const kbHit = you.sprint && you.fresh && ready;
+  knock(you,bot, kbHit?11:6);
+  if(kbHit) you.fresh=false;
+  if(crit) say('Critical!'); else if(kbHit) say('Sprint hit!');
+  damage(bot,dmg);
+}
+
+function addBlock(x,y,z){
+  if(blocks.has(key(x,y,z)) || Math.abs(x+.5)>HALF || Math.abs(z+.5)>HALF || y>3) return false;
+  for(const f of [you,bot])
+    if(f.p.x+.3>x && f.p.x-.3<x+1 && f.p.z+.3>z && f.p.z-.3<z+1 && f.p.y+1.8>y && f.p.y<y+1) return false;
+  const m=cube(1,1,1,'obsidian',x+.5,y+.5,z+.5);
+  m.updateMatrixWorld();
+  scene.add(m); blocks.set(key(x,y,z),m);
+  return true;
+}
+function addCrystal(block,owner){
+  const p=block.position;
+  if(blocks.has(key(p.x-.5,p.y+.5,p.z-.5)) || crystals.some(c=>c.m.position.distanceTo(new THREE.Vector3(p.x,p.y+1,p.z))<.6)) return;
+  const m=new THREE.Mesh(new THREE.OctahedronGeometry(.4), new THREE.MeshBasicMaterial({color:0xff6bd6}));
+  m.position.set(p.x,p.y+1,p.z); scene.add(m);
+  const c={m,owner,fuse:owner===bot?[1.2,.85,.55][diff]:Infinity};
+  crystals.push(c); return c;
+}
+function explode(c){
+  const i=crystals.indexOf(c); if(i<0) return;
+  crystals.splice(i,1); scene.remove(c.m);
+  const at=c.m.position;
+  for(let n=0;n<26;n++){
+    const m=cube(.18,.18,.18,n%2?0xff9be6:0xffffff); m.position.copy(at); scene.add(m);
+    parts.push({m, v:new THREE.Vector3(Math.random()-.5,Math.random()-.3,Math.random()-.5).multiplyScalar(12), t:.5});
+  }
+  for(const f of [you,bot]){
+    const d=f.p.distanceTo(at.clone().setY(at.y-.4));
+    if(d<5 && !(f===you && shieldUp() && facing(at))){
+      const low = f.p.y < at.y-.5 ? 1.3 : .8;
+      knock({p:at},f,(5-d)*3);
+      damage(f, Math.min(16,(5-d)*3.5*low));
+    }
+  }
+  crystals.slice().forEach(o=>{if(o.m.position.distanceTo(at)<2.5) explode(o);});
+}
+function use(){
+  if(item()==='sword'||item()==='axe'){keys.block=true; return;}
+  if(item()==='apple'){
+    if(you.apples && you.eat<=0){you.eat=1.6; say('Eating...');}
+    return;
+  }
+  const t=lookingAt();
+  if(item()==='obsidian'){
+    if(t.ground) addBlock(Math.floor(t.pt.x),0,Math.floor(t.pt.z));
+    else if(t.block){const p=t.block.position.clone().add(t.n); addBlock(Math.floor(p.x),Math.floor(p.y),Math.floor(p.z));}
+  }
+  if(item()==='crystal' && t.block) addCrystal(t.block,you);
+}
+
+function botThink(dt){
+  const to=you.p.clone().sub(bot.p), dist=Math.hypot(to.x,to.z);
+  to.y=0; to.normalize();
+  bot.st-=dt; if(bot.st<0){bot.st=.5+Math.random(); bot.strafe=Math.random()<.5?-1:1;}
+  const fwd = dist>2.6?1:dist<1.8?-.6:0, speed=[3.2,4.2,5][diff];
+  bot.v.x=(to.x*fwd - to.z*bot.strafe*.6)*speed;
+  bot.v.z=(to.z*fwd + to.x*bot.strafe*.6)*speed;
+  botMesh.rotation.y=Math.atan2(-to.x,-to.z);
+  bot.cool-=dt;
+  bot.stun-=dt; bot.block-=dt;
+  if(dist<3.5 && bot.stun<=0 && bot.block<=0 && Math.random()<[0,.25,.45][diff]*dt) bot.block=1.2;
+  botShield.visible=bot.block>0;
+  if(bot.block<=0 && dist<2.9 && Math.abs(you.p.y-bot.p.y)<1.5 && bot.cool<=0 && you.hurt<=0){
+    bot.cool=[1.1,.8,.64][diff]+Math.random()*.15;
+    botSwing=.25;
+    if(shieldUp() && facing(bot.p)) say('Blocked!');
+    else if(Math.random()<[.55,.75,.9][diff]){knock(bot,you,7); damage(you,[1.3,1.9,1.9*(Math.random()<.35?1.5:1)][diff]);
+      if(diff===2 && bot.ground) bot.v.y=8.4;}
+  }
+  if(mode!=='crystal') return;
+  bot.cTimer-=dt;
+  if(bot.cTimer<=0 && dist<7){
+    bot.cTimer=[5,3.5,2.4][diff];
+    const x=Math.floor(you.p.x-to.x*1.4), z=Math.floor(you.p.z-to.z*1.4);
+    addBlock(x,0,z);
+    const b=blocks.get(key(x,0,z));
+    if(b) addCrystal(b,bot);
+  }
+}
+
+function update(dt){
+  const f=(keys.KeyW?1:0)-(keys.KeyS?1:0), r=(keys.KeyD?1:0)-(keys.KeyA?1:0);
+  if(!keys.KeyW){you.sprint=false; you.fresh=true;}
+  else if(keys.ShiftLeft||keys.ShiftRight) you.sprint=true;
+  you.yaw+=((keys.ArrowLeft?1:0)-(keys.ArrowRight?1:0))*2.5*dt;
+  const len=Math.hypot(f,r)||1, sp=you.eat>0||shieldUp()?1.3:you.sprint?5.612:4.317, s=Math.sin(you.yaw), c=Math.cos(you.yaw);
+  you.v.x=(-s*f + c*r)/len*sp;
+  you.v.z=(-c*f - s*r)/len*sp;
+  if(keys.Space && you.ground) you.v.y=8.9;
+  botThink(dt);
+  physics(you,dt);
+  if(physics(bot,dt) && bot.ground) bot.v.y=8.9;
+  charge=Math.min(1,charge+dt/(item()==='axe'?1:.625)); // Java: sword 1.6, axe 1.0 attacks a second
+  blocking = keys.block ? blocking+dt : 0;
+  you.stun-=dt;
+  if(you.eat>0){
+    you.eat-=dt;
+    if(item()!=='apple') you.eat=0;
+    else if(you.eat<=0){you.apples--; you.abs=4; you.regen=5; drawSlots(); say('Golden apple!');}
+  }
+  for(const p of [you,bot]) if(p.regen>0){p.regen-=dt; p.hp=Math.min(20,p.hp+.8*dt);}
+  for(const cr of crystals.slice()){
+    cr.m.rotation.y+=dt*3;
+    cr.fuse-=dt; if(cr.fuse<=0) explode(cr);
+  }
+  botMesh.position.copy(bot.p);
+  walk+=Math.hypot(bot.v.x,bot.v.z)*dt*2.5;
+  const step=Math.sin(walk)*.8; botSwing=Math.max(0,botSwing-dt);
+  legL.rotation.x=step; legR.rotation.x=-step;
+  armL.rotation.x=bot.block>0?1.3:-step*.7;
+  armR.rotation.x=.25+step*.4+Math.sin(botSwing/.25*Math.PI)*1.4;
+  head.rotation.x=Math.atan2(you.p.y-bot.p.y, Math.hypot(you.p.x-bot.p.x,you.p.z-bot.p.z));
+  botMesh.visible = !(bot.hurt>0 && Math.floor(bot.hurt*16)%2);
+}
+
+function hud(){
+  $('ph').style.width=you.hp*5+'%'; $('bh').style.width=bot.hp*5+'%';
+  $('ph').style.background=you.abs>0?'#f5cc2f':'#e5484d';
+  $('pt').textContent=mode==='crystal'?'· totems '+you.totems:'';
+  $('bt').textContent=mode==='crystal'?'· totems '+bot.totems:'';
+  $('charge').firstChild.style.width=charge*100+'%';
+}
+
+let last=performance.now();
+function frame(now){
+  const dt=Math.min(.04,(now-last)/1000); last=now;
+  if(running){
+    update(dt);
+    msgT-=dt; if(msgT<0) $('msg').textContent='';
+  }
+  for(let i=parts.length-1;i>=0;i--){
+    const p=parts[i]; p.t-=dt; p.m.position.addScaledVector(p.v,dt);
+    if(p.t<0){scene.remove(p.m); parts.splice(i,1);}
+  }
+  swing=Math.max(0,swing-dt);
+  myShield.visible=blocking>0; myShield.position.set(-.38,shieldUp()?-.3:-.5,-.65);
+  sword.position.set(.4,-.35,-.6);
+  sword.rotation.set(-.3-Math.sin(swing/.25*Math.PI)*1.2,0,.25);
+  $('flash').style.opacity=Math.max(0,$('flash').style.opacity-dt*2);
+  aim(); hud();
+  renderer.render(scene,cam);
+  requestAnimationFrame(frame);
+}
+
+function lock(){
+  const el=renderer.domElement, plain=()=>{try{const r=el.requestPointerLock(); if(r&&r.catch) r.catch(()=>{});}catch(e){}};
+  try{const r=el.requestPointerLock({unadjustedMovement:true}); if(r&&r.catch) r.catch(plain);}catch(e){plain();}
+}
+function start(){
+  running=true; $('menu').style.display='none'; lock();
+  if(document.activeElement) document.activeElement.blur();
+}
+function pause(){
+  running=false; for(const k in keys) keys[k]=false;
+  $('menu').style.display='flex'; $('resume').hidden=false;
+}
+function end(won){
+  pause(); $('resume').hidden=true;
+  $('result').innerHTML = won ? '<h2>You win! 🏆</h2>' : '<h2>Bot wins. Rematch?</h2>';
+  $('play').textContent='Rematch';
+  if(document.pointerLockElement) document.exitPointerLock();
+}
+
+$('play').onclick=()=>{reset(); start();};
+$('resume').onclick=start;
+document.querySelectorAll('[data-mode],[data-diff]').forEach(b=>b.onclick=()=>{
+  const isMode='mode' in b.dataset;
+  if(isMode) mode=b.dataset.mode; else diff=+b.dataset.diff;
+  b.parentNode.querySelectorAll('button').forEach(o=>o.classList.toggle('on',o===b));
+  reset(); $('resume').hidden=true;
+});
+document.addEventListener('pointerlockchange',()=>{
+  const was=locked; locked=document.pointerLockElement===renderer.domElement;
+  if(was&&!locked&&running) pause();
+});
+let lastW=0;
+addEventListener('keydown',e=>{
+  if(e.code==='Escape'&&running&&!locked) return pause();
+  if(!running) return;
+  e.preventDefault();
+  if(e.code==='KeyW'&&!e.repeat){if(performance.now()-lastW<280) you.sprint=true; lastW=performance.now();}
+  keys[e.code]=true;
+  const n=+e.code.replace('Digit','');
+  if(n>=1 && n<=(mode==='sword'?2:4) && n!==slot){slot=n; charge=0; blocking=0; keys.block=false; drawSlots();}
+});
+addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('mousedown',e=>{
+  if(!running||e.target!==renderer.domElement) return;
+  if(!locked) lock();
+  if(e.button===0) attack(); else if(e.button===2) use();
+});
+addEventListener('mouseup',e=>{if(e.button===2) keys.block=false;});
+addEventListener('mousemove',e=>{
+  if(!running || (!locked && !e.buttons)) return;
+  you.yaw-=e.movementX*turn;
+  you.pitch=Math.max(-1.5,Math.min(1.5,you.pitch-e.movementY*turn));
+});
+addEventListener('contextmenu',e=>e.preventDefault());
+
+reset();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
